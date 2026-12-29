@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#090308" />
+  <title>Corazón 3D</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background-color: #090308;
+      color: #f6c4d0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+      cursor: grab;
+    }
+
+    canvas:active {
+      cursor: grabbing;
+    }
+
+    .hud {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: max(18px, env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      padding: 0 16px;
+      pointer-events: none;
+    }
+
+    .status {
+      font-size: 14px;
+      letter-spacing: 0.3px;
+      color: #e6617f;
+      text-align: center;
+      text-shadow: 0 0 12px rgba(230, 50, 90, 0.45);
+      min-height: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .status.done {
+      font-size: 22px;
+    }
+
+    .hint {
+      font-size: 12px;
+      color: rgba(246, 196, 208, 0.58);
+      text-align: center;
+    }
+
+    .controls {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      justify-content: center;
+      pointer-events: auto;
+    }
+
+    button {
+      appearance: none;
+      border: 1px solid rgba(230, 97, 127, 0.32);
+      background: rgba(34, 9, 20, 0.72);
+      color: #f7ccd6;
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 500;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: background 0.2s ease, border-color 0.2s ease, transform 0.1s ease;
+    }
+
+    button:active {
+      transform: scale(0.96);
+    }
+
+    button.active {
+      background: rgba(168, 28, 62, 0.48);
+      border-color: rgba(255, 118, 148, 0.65);
+      color: #ffffff;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <div class="hud">
+    <div id="status" class="status">Generando corazón 3D... 0%</div>
+    <div class="hint">Arrastra para rotar · Pellizca para zoom</div>
+    <div class="controls">
+      <button id="btnAuto" class="active" type="button">Auto-giro: Sí</button>
+      <button id="btnRebuild" type="button">Reconstruir</button>
+      <button id="btnReset" type="button">Centrar</button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const canvas = document.getElementById("scene");
+      const ctx = canvas.getContext("2d");
+      const statusEl = document.getElementById("status");
+      const btnAuto = document.getElementById("btnAuto");
+      const btnRebuild = document.getElementById("btnRebuild");
+      const btnReset = document.getElementById("btnReset");
+
+      const BG_COLOR = "#090308";
+      const U_STEPS = 44;
+      const V_STEPS = 20;
+      const CAMERA_DIST = 68.0;
+      const BUILD_DURATION = 3.6;
+
+      function clamp(val, min, max) {
+        return Math.max(min, Math.min(max, val));
+      }
+
+      function normalize(x, y, z) {
+        const len = Math.hypot(x, y, z);
+        if (len < 1e-9) return [0, 0, 0];
+        return [x / len, y / len, z / len];
+      }
+
+      function buildHeartMesh(uSteps = U_STEPS, vSteps = V_STEPS) {
+        const verts = [];
+        for (let j = 0; j <= vSteps; j++) {
+          const v = (Math.PI * j) / vSteps;
+          const sv = j === 0 || j === vSteps ? 0.0 : Math.sin(v);
+          const cv = Math.cos(v);
+          const ring = [];
+
+          for (let i = 0; i < uSteps; i++) {
+            const u = (2.0 * Math.PI * i) / uSteps;
+            const sinU = Math.sin(u);
+            const x = 16.0 * sv * sinU * sinU * sinU;
+            const y =
+              sv *
+                (13.0 * Math.cos(u) -
+                  5.0 * Math.cos(2.0 * u) -
+                  2.0 * Math.cos(3.0 * u) -
+                  Math.cos(4.0 * u)) +
+              2.5;
+            const z = 9.0 * cv;
+            ring.push([x, y, z]);
+          }
+          verts.push(ring);
+        }
+
+        const quads = [];
+        for (let j = 0; j < vSteps; j++) {
+          for (let i = 0; i < uSteps; i++) {
+            const iNext = (i + 1) % uSteps;
+            const avgY =
+              (verts[j][i][1] +
+                verts[j][iNext][1] +
+                verts[j + 1][iNext][1] +
+                verts[j + 1][i][1]) *
+              0.25;
+            quads.push({ avgY, j, i, iNext });
+          }
+        }
+
+        // Orden de la punta inferior hacia los lobulos superiores
+        quads.sort((a, b) => a.avgY - b.avgY);
+        return { verts, quads };
+      }
+
+      const { verts, quads } = buildHeartMesh();
+      const totalQuads = quads.length;
+
+      // Iluminacion principal y vector medio para brillo especular
+      const light = normalize(-0.45, 0.55, 0.70);
+      const halfVec = normalize(light[0], light[1], light[2] + 1.0);
+
+      // Particulas en coordenadas normalizadas (0..1)
+      const palette = ["#3d0d1d", "#591329", "#781b38", "#4d1124"];
+      const particles = Array.from({ length: 44 }, () => ({
+        x: Math.random(),
+        y: Math.random(),
+        speed: 0.03 + Math.random() * 0.075,
+        radius: 1.0 + Math.random() * 1.9,
+        color: palette[Math.floor(Math.random() * palette.length)],
+      }));
+
+      // Estado de pantalla y vista
+      let width = 1;
+      let height = 1;
+      let angleY = 0.0;
+      let angleX = 0.16;
+      let zoom = 1.0;
+      let velY = 0.0;
+      let velX = 0.0;
+      let autoRotate = true;
+      let userTilted = false;
+
+      let totalTime = 0.0;
+      let buildElapsed = 0.0;
+      let lastFrameTime = performance.now();
+      let lastInteractTime = -5000;
+      let lastStatusText = "";
+
+      // Estado de gestos (tactil / mouse)
+      const activePointers = new Map();
+      let lastX = 0;
+      let lastY = 0;
+      let downY = 0;
+      let movedDist = 0;
+      let lastMoveTime = 0;
+      let lastPinchDist = null;
+      let lastTapTime = 0;
+
+      function resize() {
+        width = window.innerWidth;
+        height = window.innerHeight;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.lineJoin = "round";
+      }
+
+      function shadeColor(nx, ny, nz, inner) {
+        const diff = Math.max(0, nx * light[0] + ny * light[1] + nz * light[2]);
+        let mult = 1.0;
+        let spec = 0.0;
+
+        if (inner) {
+          mult = 0.52;
+        } else {
+          spec = Math.pow(
+            Math.max(0, nx * halfVec[0] + ny * halfVec[1] + nz * halfVec[2]),
+            20
+          );
+        }
+
+        const r = Math.min(255, Math.round((65 + 190 * diff + 50 * spec) * mult));
+        const g = Math.min(255, Math.round((6 + 22 * diff + 155 * spec) * mult));
+        const b = Math.min(255, Math.round((14 + 32 * diff + 170 * spec) * mult));
+        return `rgb(${r},${g},${b})`;
+      }
+
+      function resetView() {
+        angleX = 0.16;
+        zoom = 1.0;
+        velX = 0.0;
+        velY = 0.0;
+        userTilted = false;
+        lastInteractTime = performance.now() - 2500;
+      }
+
+      function updateStatus(isComplete, progress) {
+        const text = isComplete
+          ? "♥"
+          : `Generando corazón 3D... ${Math.floor(progress * 100)}%`;
+        if (text !== lastStatusText) {
+          lastStatusText = text;
+          statusEl.textContent = text;
+          statusEl.classList.toggle("done", isComplete);
+        }
+      }
+
+      // Controles de botones
+      btnAuto.addEventListener("click", () => {
+        autoRotate = !autoRotate;
+        btnAuto.classList.toggle("active", autoRotate);
+        btnAuto.textContent = `Auto-giro: ${autoRotate ? "Sí" : "No"}`;
+        if (autoRotate) {
+          lastInteractTime = performance.now() - 2500;
+        }
+      });
+
+      btnRebuild.addEventListener("click", () => {
+        buildElapsed = 0.0;
+      });
+
+      btnReset.addEventListener("click", resetView);
+
+      // Interaccion con mouse y pantalla tactil (Pointer Events)
+      canvas.addEventListener("pointerdown", (e) => {
+        if (e.pointerType === "mouse" && e.button !== 0) return;
+
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch (_) {}
+
+        const now = performance.now();
+        lastInteractTime = now;
+
+        if (activePointers.size === 1) {
+          lastX = e.clientX;
+          lastY = e.clientY;
+          downY = e.clientY;
+          movedDist = 0;
+          velX = 0;
+          velY = 0;
+          lastMoveTime = now;
+          lastPinchDist = null;
+        } else if (activePointers.size === 2) {
+          const pts = Array.from(activePointers.values());
+          lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          movedDist = 999;
+        }
+      });
+
+      canvas.addEventListener("pointermove", (e) => {
+        if (!activePointers.has(e.pointerId)) return;
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        const now = performance.now();
+        lastInteractTime = now;
+
+        if (activePointers.size === 1) {
+          const dx = e.clientX - lastX;
+          const dy = e.clientY - lastY;
+          lastX = e.clientX;
+          lastY = e.clientY;
+          movedDist += Math.hypot(dx, dy);
+
+          if (Math.abs(e.clientY - downY) > 6) {
+            userTilted = true;
+          }
+
+          const sensitivity = 0.0085;
+          angleY += dx * sensitivity;
+          angleX = clamp(angleX + dy * sensitivity, -1.4, 1.4);
+
+          const dtMove = Math.max(0.008, (now - lastMoveTime) / 1000);
+          velY = velY * 0.4 + ((dx * sensitivity) / dtMove) * 0.6;
+          velX = velX * 0.4 + ((dy * sensitivity) / dtMove) * 0.6;
+          lastMoveTime = now;
+        } else if (activePointers.size === 2) {
+          const pts = Array.from(activePointers.values());
+          const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          if (lastPinchDist && lastPinchDist > 10) {
+            zoom = clamp(zoom * (dist / lastPinchDist), 0.65, 1.85);
+          }
+          lastPinchDist = dist;
+          velX = 0;
+          velY = 0;
+        }
+      });
+
+      function onPointerEnd(e) {
+        if (!activePointers.has(e.pointerId)) return;
+        activePointers.delete(e.pointerId);
+        try {
+          canvas.releasePointerCapture(e.pointerId);
+        } catch (_) {}
+
+        const now = performance.now();
+        lastInteractTime = now;
+
+        if (activePointers.size === 1) {
+          const remaining = Array.from(activePointers.values())[0];
+          lastX = remaining.x;
+          lastY = remaining.y;
+          downY = remaining.y;
+          lastMoveTime = now;
+          lastPinchDist = null;
+          velX = 0;
+          velY = 0;
+        } else if (activePointers.size === 0) {
+          lastPinchDist = null;
+          if (now - lastMoveTime > 90) {
+            velX = 0;
+            velY = 0;
+          } else {
+            velX = clamp(velX, -6, 6);
+            velY = clamp(velY, -8, 8);
+          }
+
+          if (movedDist < 10) {
+            if (now - lastTapTime < 280) {
+              resetView();
+              lastTapTime = 0;
+            } else {
+              lastTapTime = now;
+            }
+          }
+        }
+      }
+
+      canvas.addEventListener("pointerup", onPointerEnd);
+      canvas.addEventListener("pointercancel", onPointerEnd);
+
+      canvas.addEventListener(
+        "wheel",
+        (e) => {
+          e.preventDefault();
+          const factor = e.deltaY > 0 ? 0.92 : 1.08;
+          zoom = clamp(zoom * factor, 0.65, 1.85);
+        },
+        { passive: false }
+      );
+
+      window.addEventListener("blur", () => {
+        activePointers.clear();
+        lastPinchDist = null;
+        velX = 0;
+        velY = 0;
+      });
+
+      window.addEventListener("resize", resize);
+      resize();
+
+      function animate() {
+        const now = performance.now();
+        const dt = clamp((now - lastFrameTime) / 1000, 0, 0.05);
+        lastFrameTime = now;
+
+        totalTime += dt;
+        buildElapsed += dt;
+
+        // Movimiento por inercia y auto-giro
+        if (activePointers.size === 0) {
+          if (Math.abs(velY) > 0.01 || Math.abs(velX) > 0.01) {
+            angleY += velY * dt;
+            angleX = clamp(angleX + velX * dt, -1.4, 1.4);
+            const decay = Math.exp(-4.5 * dt);
+            velY *= decay;
+            velX *= decay;
+          }
+
+          const idleMs = now - lastInteractTime;
+          if (autoRotate && idleMs > 1200) {
+            const blend = clamp((idleMs - 1200) / 800, 0, 1);
+            angleY += 0.72 * blend * dt;
+          }
+        }
+
+        const renderAngleX = userTilted
+          ? angleX
+          : angleX + 0.06 * Math.sin(totalTime * 0.6);
+
+        const progress = Math.min(1.0, buildElapsed / BUILD_DURATION);
+        const visibleCount = Math.floor(totalQuads * progress);
+        const isComplete = visibleCount >= totalQuads;
+
+        // Latido suave (lub-dub) una vez terminado de generar
+        let beat = 1.0;
+        if (isComplete) {
+          const bt = buildElapsed - BUILD_DURATION;
+          const phase = (bt * 1.1) % 1.0;
+          beat =
+            1.0 +
+            0.055 * Math.exp(-Math.pow(phase - 0.14, 2) / 0.0035) +
+            0.03 * Math.exp(-Math.pow(phase - 0.28, 2) / 0.0035);
+        }
+
+        const cx = width * 0.5;
+        const cy = height * 0.44;
+        const baseScale = ((Math.min(width, height) * 0.72) / 32.0) * zoom;
+
+        // Fondo y resplandor ambiental sutil
+        ctx.fillStyle = BG_COLOR;
+        ctx.fillRect(0, 0, width, height);
+
+        const glowRadius = Math.min(width, height) * 0.46 * beat;
+        const glow = ctx.createRadialGradient(cx, cy, 4, cx, cy, glowRadius);
+        glow.addColorStop(0, "rgba(180, 18, 52, 0.22)");
+        glow.addColorStop(0.55, "rgba(95, 10, 32, 0.08)");
+        glow.addColorStop(1, "rgba(9, 3, 8, 0)");
+        ctx.fillStyle = glow;
+        ctx.fillRect(0, 0, width, height);
+
+        // Particulas flotantes
+        for (const p of particles) {
+          p.y -= p.speed * dt;
+          if (p.y < -0.04) {
+            p.x = Math.random();
+            p.y = 1.04;
+          }
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x * width, p.y * height, p.radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Proyeccion 3D
+        const cosY = Math.cos(angleY);
+        const sinY = Math.sin(angleY);
+        const cosX = Math.cos(renderAngleX);
+        const sinX = Math.sin(renderAngleX);
+
+        const rotVerts = [];
+        const screenVerts = [];
+
+        for (let j = 0; j < verts.length; j++) {
+          const ring = verts[j];
+          const rRing = new Array(ring.length);
+          const sRing = new Array(ring.length);
+
+          for (let i = 0; i < ring.length; i++) {
+            const x = ring[i][0] * beat;
+            const y = ring[i][1] * beat;
+            const z = ring[i][2] * beat;
+
+            const xr = x * cosY + z * sinY;
+            const zr = -x * sinY + z * cosY;
+
+            const yr = y * cosX - zr * sinX;
+            const zr2 = y * sinX + zr * cosX;
+
+            const dist = Math.max(12.0, CAMERA_DIST - zr2);
+            const factor = baseScale * (CAMERA_DIST / dist);
+
+            rRing[i] = [xr, yr, zr2];
+            sRing[i] = [cx + xr * factor, cy - yr * factor];
+          }
+          rotVerts.push(rRing);
+          screenVerts.push(sRing);
+        }
+
+        // Caras visibles y calculo de normales
+        const faces = [];
+        for (let k = 0; k < visibleCount; k++) {
+          const { j, i, iNext } = quads[k];
+          const p00 = rotVerts[j][i];
+          const p10 = rotVerts[j][iNext];
+          const p11 = rotVerts[j + 1][iNext];
+          const p01 = rotVerts[j + 1][i];
+
+          const d1x = p11[0] - p00[0];
+          const d1y = p11[1] - p00[1];
+          const d1z = p11[2] - p00[2];
+
+          const d2x = p01[0] - p10[0];
+          const d2y = p01[1] - p10[1];
+          const d2z = p01[2] - p10[2];
+
+          let [nx, ny, nz] = normalize(
+            d1y * d2z - d1z * d2y,
+            d1z * d2x - d1x * d2z,
+            d1x * d2y - d1y * d2x
+          );
+          if (nx === 0 && ny === 0 && nz === 0) continue;
+
+          let inner = false;
+          if (isComplete) {
+            if (nz <= -0.05) continue;
+          } else if (nz < 0) {
+            nx = -nx;
+            ny = -ny;
+            nz = -nz;
+            inner = true;
+          }
+
+          const avgZ = (p00[2] + p10[2] + p11[2] + p01[2]) * 0.25;
+          faces.push({
+            avgZ,
+            color: shadeColor(nx, ny, nz, inner),
+            s00: screenVerts[j][i],
+            s10: screenVerts[j][iNext],
+            s11: screenVerts[j + 1][iNext],
+            s01: screenVerts[j + 1][i],
+          });
+        }
+
+        // Algoritmo del pintor: atras -> adelante
+        faces.sort((a, b) => a.avgZ - b.avgZ);
+
+        ctx.lineWidth = 0.7;
+        for (const f of faces) {
+          ctx.beginPath();
+          ctx.moveTo(f.s00[0], f.s00[1]);
+          ctx.lineTo(f.s10[0], f.s10[1]);
+          ctx.lineTo(f.s11[0], f.s11[1]);
+          ctx.lineTo(f.s01[0], f.s01[1]);
+          ctx.closePath();
+          ctx.fillStyle = f.color;
+          ctx.strokeStyle = f.color;
+          ctx.fill();
+          ctx.stroke();
+        }
+
+        updateStatus(isComplete, progress);
+        requestAnimationFrame(animate);
+      }
+
+      requestAnimationFrame(animate);
+    })();
+  </script>
+</body>
+</html>
